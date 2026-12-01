@@ -243,6 +243,15 @@ fsdev_getfspath(struct _reent *r,
   if(fsdev_fixpath(r, path, device) == NULL)
     return -1;
 
+  /* The service takes at most FS_MAX_PATH-1 bytes. Cutting a longer path to
+   * that length would send the call to another, shorter path (a parent folder,
+   * or a sibling whose name is a prefix): refuse it instead. */
+  if(strnlen(__nx_dev_path_buf, FS_MAX_PATH) > FS_MAX_PATH-1)
+  {
+    r->_errno = ENAMETOOLONG;
+    return -1;
+  }
+
   if(outpath != __nx_dev_path_buf)
     memcpy(outpath, __nx_dev_path_buf, FS_MAX_PATH-1);
   outpath[FS_MAX_PATH-1] = '\0';
