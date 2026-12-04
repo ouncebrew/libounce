@@ -63,6 +63,8 @@ typedef struct
   int    flags;  /*! Flags used in open(2) */
   s64    offset; /*! Current file offset */
   FsTimeStampRaw timestamps;
+  dev_t  dev;    /*! st_dev: the device's number */
+  ino_t  ino;    /*! st_ino: from the path the file was opened with */
 } fsdev_file_t;
 
 /*! fsdev devoptab */
@@ -102,6 +104,7 @@ typedef struct
 {
   bool setup;
   s32 id;
+  int devnum; /*! Index in newlib's device table: st_dev of the device's files */
   devoptab_t device;
   FsFileSystem fs;
   char *cwd;
@@ -297,7 +300,7 @@ static void _fsdevInit(void)
     {
       memcpy(&fsdev_fsdevices[i].device, &fsdev_devoptab, sizeof(fsdev_devoptab));
       fsdev_fsdevices[i].device.name = fsdev_fsdevices[i].name;
-      fsdev_fsdevices[i].device.dirStateSize += sizeof(FsDirectoryEntry)*__nx_fsdev_direntry_cache_size;
+      fsdev_fsdevices[i].device.dirStateSize += sizeof(FsDirectoryEntry)*__nx_fsdev_direntry_cache_size + sizeof(u64);
       fsdev_fsdevices[i].device.deviceData = &fsdev_fsdevices[i];
       fsdev_fsdevices[i].id = i;
     }
@@ -327,6 +330,7 @@ static int _fsdevMountDevice(const char *name, FsFileSystem fs, fsdev_fsdevice *
   int dev = AddDevice(&device->device);
   if(dev==-1)
     goto _fail;
+  device->devnum = dev;
 
   device->setup = 1;
   device->cwd = __nx_fsdev_support_cwd ? __libnx_alloc(FS_MAX_PATH) : NULL;
@@ -635,6 +639,99 @@ int fsdevTranslatePath(const char *path, FsFileSystem** device, char *outpath)
   return ret;
 }
 
+/* Horizon's file systems have no inode numbers, so st_ino is a hash of the path as
+ * the device resolves it: separators collapsed, "." and ".." resolved, ASCII letters
+ * in lower case (FAT and exFAT compare names without case). Spellings that differ only
+ * in those ways get one number. With newlib's 16-bit ino_t, one pair of unrelated paths
+ * in 65536 shares a number. */
+#define FSDEV_HASH_BASIS UINT64_C(0xcbf29ce484222325) /* FNV-1a, 64 bits */
+#define FSDEV_HASH_PRIME UINT64_C(0x100000001b3)
+
+/*! Adds a separator and one name to a path hash */
+static u64 fsdev_hash_name(u64 hash, const char *name, size_t len)
+{
+  size_t i;
+
+  hash = (hash ^ '/') * FSDEV_HASH_PRIME;
+  for(i = 0; i < len; i++)
+  {
+    unsigned char c = (unsigned char)name[i];
+    if(c >= 'A' && c <= 'Z')
+      c += 'a' - 'A';
+    hash = (hash ^ c) * FSDEV_HASH_PRIME;
+  }
+
+  return hash;
+}
+
+/*! Hash of a device path, resolved as described above */
+static u64 fsdev_path_hash(const char *path)
+{
+  char   resolved[FS_MAX_PATH];
+  size_t len = 0, i, start;
+  u64    hash = FSDEV_HASH_BASIS;
+
+  while(*path)
+  {
+    const char *name;
+    size_t      namelen;
+
+    while(*path == '/')
+      path++;
+    name = path;
+    while(*path && *path != '/')
+      path++;
+    namelen = path - name;
+
+    if(namelen == 0 || (namelen == 1 && name[0] == '.'))
+      continue;
+    if(namelen == 2 && name[0] == '.' && name[1] == '.')
+    {
+      while(len > 0 && resolved[len-1] != '/')
+        len--;
+      if(len > 0)
+        len--;
+      continue;
+    }
+    if(len + 1 + namelen > sizeof(resolved))
+      break; /* not reached: fsdev paths are shorter than FS_MAX_PATH */
+
+    resolved[len++] = '/';
+    memcpy(&resolved[len], name, namelen);
+    len += namelen;
+  }
+
+  for(i = 0; i < len; )
+  {
+    start = ++i; /* past the separator */
+    while(i < len && resolved[i] != '/')
+      i++;
+    hash = fsdev_hash_name(hash, &resolved[start], i - start);
+  }
+
+  return hash;
+}
+
+/*! A path hash folded to the width of ino_t; never 0, which some readers of d_ino
+ *  take for "no file" */
+static ino_t fsdev_ino(u64 hash)
+{
+  ino_t    ino = 0;
+  unsigned shift;
+
+  for(shift = 0; shift < 64; shift += 8 * sizeof(ino_t))
+    ino ^= (ino_t)(hash >> shift);
+
+  return ino != 0 ? ino : 1;
+}
+
+/*! Hash of an open directory's path, kept after the entry cache so that fsdev_dir_t
+ *  keeps its layout */
+static u64 *fsdev_dir_path_hash(fsdev_dir_t *dir)
+{
+  return (u64*)(void*)(fsdevDirGetEntries(dir) + __nx_fsdev_direntry_cache_size);
+}
+
 /*! Open a file
  *
  *  @param[in,out] r          newlib reentrancy struct
@@ -731,6 +828,8 @@ fsdev_open(struct _reent *r,
     file->fd     = fd;
     file->flags  = (flags & (O_ACCMODE|O_APPEND|O_SYNC));
     file->offset = 0;
+    file->dev    = device->devnum;
+    file->ino    = fsdev_ino(fsdev_path_hash(fs_path));
 
     memset(&file->timestamps, 0, sizeof(file->timestamps));
     rc = fsFsGetFileTimeStampRaw(&device->fs, fs_path, &file->timestamps);//Result can be ignored since output is only set on success, etc.
@@ -1075,6 +1174,8 @@ fsdev_fstat(struct _reent *r,
   if(R_SUCCEEDED(rc))
   {
     memset(st, 0, sizeof(struct stat));
+    st->st_dev = file->dev;
+    st->st_ino = file->ino;
     st->st_size = (off_t)size;
     st->st_nlink = 1;
     st->st_mode = S_IFREG | S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
@@ -1115,9 +1216,12 @@ fsdev_stat(struct _reent *r,
   fsdev_fsdevice *device = r->deviceData;
   FsTimeStampRaw timestamps = {0};
   FsDirEntryType type;
+  ino_t   ino;
 
   if(fsdev_getfspath(r, file, &device, fs_path)==-1)
     return -1;
+
+  ino = fsdev_ino(fsdev_path_hash(fs_path));
 
   rc = fsFsGetEntryType(&device->fs, fs_path, &type);
   if(R_SUCCEEDED(rc))
@@ -1127,6 +1231,8 @@ fsdev_stat(struct _reent *r,
       if(R_SUCCEEDED(rc = fsFsOpenDirectory(&device->fs, fs_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &fdir)))
       {
         memset(st, 0, sizeof(struct stat));
+        st->st_dev = device->devnum;
+        st->st_ino = ino;
         st->st_nlink = 1;
         st->st_mode = S_IFDIR | S_IRWXU | S_IRWXG | S_IRWXO;
         fsDirClose(&fdir);
@@ -1137,7 +1243,7 @@ fsdev_stat(struct _reent *r,
     {
       if(R_SUCCEEDED(rc = fsFsOpenFile(&device->fs, fs_path, FsOpenMode_Read, &fd)))
       {
-        fsdev_file_t tmpfd = { .fd = fd };
+        fsdev_file_t tmpfd = { .fd = fd, .dev = device->devnum, .ino = ino };
         ret = fsdev_fstat(r, &tmpfd, st);
         fsFileClose(&fd);
 
@@ -1373,6 +1479,7 @@ fsdev_diropen(struct _reent *r,
     dir->index = -1;
     dir->size  = 0;
     memset(fsdevDirGetEntries(dir), 0, sizeof(FsDirectoryEntry)*__nx_fsdev_direntry_cache_size);
+    *fsdev_dir_path_hash(dir) = fsdev_path_hash(fs_path);
     return dirState;
   }
 
@@ -1456,7 +1563,6 @@ fsdev_dirnext(struct _reent *r,
     entry = &entry_data[dir->index];
 
     /* fill in the stat info */
-    filestat->st_ino = 0;
     if(entry->type == FsDirEntryType_Dir)
       filestat->st_mode = S_IFDIR;
     else if(entry->type == FsDirEntryType_File)
@@ -1485,6 +1591,7 @@ fsdev_dirnext(struct _reent *r,
       return -1;
     }
 
+    filestat->st_ino = fsdev_ino(fsdev_hash_name(*fsdev_dir_path_hash(dir), filename, strlen(filename)));
     return 0;
   }
 

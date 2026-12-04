@@ -28,6 +28,7 @@ typedef struct romfs_mount
     bool               setup;
     RomfsSource        fd_type;
     s32                id;
+    int                devnum; /* index in newlib's device table: st_dev of its files */
     FsFile             fd;
     FsStorage          fd_storage;
     time_t             mtime;
@@ -422,7 +423,8 @@ Result romfsMountCommon(const char *name, romfs_mount *mount)
 
     mount->cwd = romFS_root(mount);
 
-    if(AddDevice(&mount->device) < 0)
+    mount->devnum = AddDevice(&mount->device);
+    if(mount->devnum < 0)
         goto fail_oom;
 
     mount->setup = true;
@@ -732,6 +734,7 @@ off_t romfs_seek(struct _reent *r, void *fd, off_t pos, int dir)
 static void fillDir(struct stat *st, romfs_mount *mount, romfs_dir *dir)
 {
     memset(st, 0, sizeof(*st));
+    st->st_dev     = mount->devnum;
     st->st_ino     = dir_inode(mount, dir);
     st->st_mode    = romFS_dir_mode;
     st->st_nlink   = dir_nlink(mount, dir);
@@ -744,6 +747,7 @@ static void fillDir(struct stat *st, romfs_mount *mount, romfs_dir *dir)
 static void fillFile (struct stat *st, romfs_mount *mount, romfs_file *file)
 {
     memset(st, 0, sizeof(struct stat));
+    st->st_dev   = mount->devnum;
     st->st_ino   = file_inode(mount, file);
     st->st_mode  = romFS_file_mode;
     st->st_nlink = 1;
