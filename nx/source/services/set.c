@@ -161,7 +161,8 @@ Result setMakeLanguage(u64 LanguageCode, SetLanguage *Language) {
     s32 i;
     rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
     for (i=0; i<g_setLanguageCodesTotal; i++) {
-        if (g_setLanguageCodes[i] == LanguageCode) {
+        //Compare as strings: the system can return a code with other bytes after its NUL.
+        if (strncmp((const char*)&g_setLanguageCodes[i], (const char*)&LanguageCode, sizeof(u64)) == 0) {
             *Language = i;
             return 0;
         }
