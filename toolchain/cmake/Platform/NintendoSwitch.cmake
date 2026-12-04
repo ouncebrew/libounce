@@ -122,6 +122,8 @@ function(ounce_create_library_nro target)
 	get_filename_component(LIBRARY_NRO_OUTPUT_DIRECTORY "${LIBRARY_NRO_OUTPUT_DIRECTORY}"
 		ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
+	set_property(TARGET "${target}" PROPERTY OUNCE_NRO_DONE TRUE)
+
 	add_custom_command(TARGET "${target}" POST_BUILD
 		COMMAND "${CMAKE_COMMAND}" -E make_directory "${LIBRARY_NRO_OUTPUT_DIRECTORY}"
 		COMMAND "${NX_ELF2NRO_EXE}" "$<TARGET_FILE:${target}>"
@@ -129,3 +131,95 @@ function(ounce_create_library_nro target)
 		VERBATIM
 	)
 endfunction()
+
+# Automatically create an NRO only for targets explicitly marked with
+# OUNCE_CREATE_NRO TRUE.
+#
+# Per-target properties:
+#   OUNCE_CREATE_NRO TRUE       create an NRO for this target
+#   OUNCE_NRO_NAME <file name>  override the NRO filename and ELF SONAME
+#   OUNCE_NRO_OUTPUT_DIRECTORY <d> override the output folder
+#
+# Targets are checked at the end of their directory, so properties set after
+# target creation are available. Needs CMake 3.19 (cmake_language(DEFER)).
+# Do not also call nx_create_nro or ounce_create_library_nro on the same target.
+if(NOT DKP_PLATFORM_BOOTSTRAP)
+	if(CMAKE_VERSION VERSION_LESS 3.19)
+		message(FATAL_ERROR "OUNCE_CREATE_NRO needs CMake 3.19 or newer (cmake_language(DEFER))")
+	endif()
+
+	function(_ounce_auto_nro target)
+		if(NOT target OR NOT TARGET "${target}")
+			return()
+		endif()
+
+		get_target_property(create_nro "${target}" OUNCE_CREATE_NRO)
+		if(NOT create_nro)
+			return()
+		endif()
+
+		get_target_property(type "${target}" TYPE)
+		if(NOT type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+			message(FATAL_ERROR "OUNCE_CREATE_NRO: unsupported target type for ${target}")
+		endif()
+
+		get_target_property(imported "${target}" IMPORTED)
+		get_target_property(done "${target}" OUNCE_NRO_DONE)
+		if(imported OR done)
+			return()
+		endif()
+
+		if(NOT NX_ELF2NRO_EXE)
+			message(FATAL_ERROR "OUNCE_CREATE_NRO: could not find elf2nro: install switch-tools")
+		endif()
+
+		get_target_property(nro_name "${target}" OUNCE_NRO_NAME)
+		if(NOT nro_name)
+			if(type STREQUAL "SHARED_LIBRARY" AND OUNCE_SHARED)
+				get_target_property(no_soname "${target}" NO_SONAME)
+				if(NOT no_soname)
+					set(nro_name "$<TARGET_SONAME_FILE_NAME:${target}>")
+				endif()
+			endif()
+
+			if(NOT nro_name)
+				set(nro_name "$<TARGET_FILE_PREFIX:${target}>$<TARGET_FILE_BASE_NAME:${target}>.nro")
+			endif()
+		elseif(type STREQUAL "SHARED_LIBRARY" AND OUNCE_SHARED)
+			# The NRO filename must match the SONAME used by RetroArch.
+			set_property(TARGET "${target}" PROPERTY NO_SONAME TRUE)
+			target_link_options("${target}" PRIVATE
+				"LINKER:-soname,${nro_name}"
+			)
+		endif()
+
+		get_target_property(nro_dir "${target}" OUNCE_NRO_OUTPUT_DIRECTORY)
+		if(NOT nro_dir)
+			set(nro_dir "$<TARGET_FILE_DIR:${target}>")
+		endif()
+
+		add_custom_command(TARGET "${target}" POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E make_directory "${nro_dir}"
+			COMMAND "${NX_ELF2NRO_EXE}" "$<TARGET_FILE:${target}>" "${nro_dir}/${nro_name}"
+			COMMENT "elf2nro ${target}"
+			VERBATIM
+		)
+
+		set_property(TARGET "${target}" PROPERTY OUNCE_NRO_DONE TRUE)
+	endfunction()
+
+	# Defer checks until all target properties have been set.
+	function(add_executable name)
+		_add_executable(${ARGV})
+		if(NOT ";${ARGN};" MATCHES ";(ALIAS|IMPORTED);")
+			cmake_language(EVAL CODE "cmake_language(DEFER CALL _ounce_auto_nro [[${name}]])")
+		endif()
+	endfunction()
+
+	function(add_library name)
+		_add_library(${ARGV})
+		if(NOT ";${ARGN};" MATCHES ";(ALIAS|IMPORTED|INTERFACE|OBJECT|STATIC|UNKNOWN);")
+			cmake_language(EVAL CODE "cmake_language(DEFER CALL _ounce_auto_nro [[${name}]])")
+		endif()
+	endfunction()
+endif()
