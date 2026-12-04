@@ -428,6 +428,79 @@ Result gsvGetCpuImageDescriptor(u32 image_id, GsvCpuImageDescriptor* out) {
 }
 
 //-----------------------------------------------------------------------------
+// Video encoding
+//-----------------------------------------------------------------------------
+
+// Root command 1001: no input; the root's encoder policy bit decides the
+// result. Command 1002: no input; moves the encoder creator session. The root
+// holds one creator at a time. Command 1003: no input; releases the root's
+// encoder association.
+Result gsvCheckVideoEncoderAccess(void) {
+    return tipcDispatch(&g_gsvSrv, 1001);
+}
+
+Result gsvOpenVideoEncoderCreator(TipcService* out) {
+    Handle h = INVALID_HANDLE;
+
+    Result rc = tipcDispatch(&g_gsvSrv, 1002,
+        .out_handle_attrs = { SfOutHandleAttr_HipcMove },
+        .out_handles = &h,
+    );
+    if (R_SUCCEEDED(rc)) tipcCreate(out, h);
+    return rc;
+}
+
+Result gsvReleaseVideoEncoderAccess(void) {
+    return tipcDispatch(&g_gsvSrv, 1003);
+}
+
+// Root command 1091: preference and u32 count; returns u64 size and u64
+// alignment. Command 1011: preference, u32 count and u32 memory ID; returns
+// the base image ID. Command 1012: the base image ID. Command 1061: one image
+// ID; returns the 128-byte CPU descriptor. They are the decoder's commands
+// 991, 911, 912 and 961 for encoder input images.
+Result gsvGetEncodeImagePoolSize(const GsvEncodeImagePreference* preference, u32 count, u64* out_size, u64* out_alignment) {
+    const struct {
+        GsvEncodeImagePreference preference;
+        u32 count;
+    } NX_PACKED in = { *preference, count };
+    struct {
+        u64 size;
+        u64 alignment;
+    } out = {};
+
+    Result rc = tipcDispatchInOut(&g_gsvSrv, 1091, in, out);
+    if (R_SUCCEEDED(rc) && out_size) *out_size = out.size;
+    if (R_SUCCEEDED(rc) && out_alignment) *out_alignment = out.alignment;
+    return rc;
+}
+
+Result gsvCreateEncodeImagePool(const GsvEncodeImagePreference* preference, u32 count, u32 memory_id, u32* out_base_image_id) {
+    const struct {
+        GsvEncodeImagePreference preference;
+        u32 count;
+        u32 memory_id;
+    } in = { *preference, count, memory_id };
+    u32 base_image_id = 0;
+
+    Result rc = tipcDispatchInOut(&g_gsvSrv, 1011, in, base_image_id);
+    if (R_SUCCEEDED(rc) && out_base_image_id) *out_base_image_id = base_image_id;
+    return rc;
+}
+
+Result gsvDestroyEncodeImagePool(u32 base_image_id) {
+    return tipcDispatchIn(&g_gsvSrv, 1012, base_image_id);
+}
+
+Result gsvGetEncodeCpuImageDescriptor(u32 image_id, GsvCpuImageDescriptor* out) {
+    GsvCpuImageDescriptor descriptor = {};
+
+    Result rc = tipcDispatchInOut(&g_gsvSrv, 1061, image_id, descriptor);
+    if (R_SUCCEEDED(rc)) *out = descriptor;
+    return rc;
+}
+
+//-----------------------------------------------------------------------------
 // Sync session
 //-----------------------------------------------------------------------------
 
