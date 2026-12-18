@@ -2859,6 +2859,8 @@ ommGetOperationMode
 ommGetServiceSession
 ommInitialize
 ommSetOperationModePolicy
+ounceFrameCounterAvailable
+ounceFrameCounterPresent
 ovlnrcvAddSource
 ovlnrcvCloseReceiver
 ovlnrcvExit

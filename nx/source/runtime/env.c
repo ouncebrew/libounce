@@ -126,6 +126,15 @@ void envSetup(void* ctx, Handle main_thread, LoaderReturnFn saved_lr)
             g_syscallHints[2] = ent->Value[0];
             break;
 
+#ifdef __SWITCH2__
+        case 0x4f465053: {
+            // [Switch 2] kaiHEN's frame counter ('OFPS'): see switch2/runtime/frame_counter.c
+            extern __attribute__((visibility("hidden"))) void _frameCounterSet(void* block, u64 version);
+            _frameCounterSet((void*)(uintptr_t)ent->Value[0], ent->Value[1]);
+            break;
+        }
+#endif
+
         default:
             if (ent->Flags & EntryFlag_IsMandatory)
             {
