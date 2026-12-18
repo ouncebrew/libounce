@@ -6,6 +6,7 @@
 #include <string.h>
 #include "switch2/services/vi2.h"
 #include "switch2/services/gsv.h"
+#include "switch2/runtime/frame_counter.h"
 #include "kernel/event.h"
 #include "kernel/mutex.h"
 #include "kernel/svc.h"
@@ -550,8 +551,12 @@ Result vi2GetLayerAvailability(Vi2Layer* layer, u64* out_slots) {
 Result vi2PresentLayer(Vi2Layer* layer, u8 slot, u32 image_id,
                        const Vi2PresentOptions* options, const Vi2Dependency* producer,
                        u64* out_slots, Vi2Dependency* out_release) {
-    return _vi2CmdPresent(&g_vi2Srv, layer->token, slot, image_id, options,
-                          producer->data, out_slots, out_release ? out_release->data : NULL);
+    Result rc = _vi2CmdPresent(&g_vi2Srv, layer->token, slot, image_id, options,
+                               producer->data, out_slots, out_release ? out_release->data : NULL);
+    // kaiHEN's frame counter, when the loader gave one (switch2/runtime/frame_counter.c)
+    if (R_SUCCEEDED(rc))
+        ounceFrameCounterPresent((u64)layer->token);
+    return rc;
 }
 
 Result vi2UnregisterLayerImage(Vi2Layer* layer, u8 slot,
