@@ -100,6 +100,7 @@ extern "C" {
 #include "switch2/services/stpl.h"
 #include "switch2/runtime/gameshare.h"
 #include "switch2/runtime/dynlink.h"
+#include "switch2/runtime/frame_counter.h"
 #endif
 #include "switch/services/nv.h"
 #include "switch/services/nifm.h"
