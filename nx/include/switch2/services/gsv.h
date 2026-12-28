@@ -78,8 +78,17 @@ typedef struct {
     u8 reserved_x10[0x30];
 } GsvDecodeImagePreference;
 
+/// 64-byte encoder image preference. Use \ref videncMakeImagePreference.
+typedef struct {
+    u64 format;             ///< Input format and tiling selector, in the upper 32 bits.
+    u32 size;               ///< (height - 1) << 16 | (width - 1), each truncated to 16 bits.
+    u32 reserved_xc;
+    u8 reserved_x10[0x30];
+} GsvEncodeImagePreference;
+
 /// Type tag of a \ref GsvCpuImageDescriptor.
 typedef enum {
+    GsvCpuImageType_RgbaPitchLinear    = 0x08, ///< One RGBA plane, pitch-linear (the first plane).
     GsvCpuImageType_Nv12PitchLinear    = 0x0a, ///< Two planes, pitch-linear.
     GsvCpuImageType_Nv12BlockLinear    = 0x0d, ///< Two planes, block-linear.
     GsvCpuImageType_Nv12PitchLinearAlt = 0x14, ///< Two planes, pitch-linear; same geometry as 0x0a.
@@ -96,7 +105,7 @@ typedef struct {
     };
 } GsvCpuImagePlane;
 
-/// 128-byte CPU image descriptor from \ref gsvGetCpuImageDescriptor.
+/// 128-byte CPU image descriptor from \ref gsvGetCpuImageDescriptor or \ref gsvGetEncodeCpuImageDescriptor.
 typedef struct {
     u32 type;                   ///< \ref GsvCpuImageType.
     u16 width_minus_one;        ///< Image width minus one.
@@ -255,6 +264,53 @@ Result gsvDestroyDecodeImagePool(u32 base_image_id);
  * @param[out] out Descriptor. Offsets are relative to the pool's CPU backing.
  */
 Result gsvGetCpuImageDescriptor(u32 image_id, GsvCpuImageDescriptor* out);
+
+///@}
+
+///@name Video encoding (root)
+///@{
+
+/// Checks that the root permits video encoding.
+Result gsvCheckVideoEncoderAccess(void);
+
+/**
+ * @brief Opens the video encoder creator session.
+ * @param[out] out Creator session. Close it with tipcClose, then call \ref gsvReleaseVideoEncoderAccess.
+ * @warning The root has one encoder creator: a second open fails while the first exists.
+ */
+Result gsvOpenVideoEncoderCreator(TipcService* out);
+
+/// Releases the root's video encoder state. Close the creator first.
+Result gsvReleaseVideoEncoderAccess(void);
+
+/**
+ * @brief Gets the size and alignment of an encoder image pool.
+ * @param[in] preference Image preference.
+ * @param[in] count Number of images.
+ * @param[out] out_size Size that the service reports.
+ * @param[out] out_alignment Alignment that the service reports.
+ * @note The values are not rounded. See \ref videncGetImagePoolSize.
+ */
+Result gsvGetEncodeImagePoolSize(const GsvEncodeImagePreference* preference, u32 count, u64* out_size, u64* out_alignment);
+
+/**
+ * @brief Creates encoder input images in native memory.
+ * @param[in] preference Image preference.
+ * @param[in] count Number of images.
+ * @param[in] memory_id Native memory from \ref gsvCreateNativeMemory.
+ * @param[out] out_base_image_id ID of the first image. Image i has ID base + i.
+ */
+Result gsvCreateEncodeImagePool(const GsvEncodeImagePreference* preference, u32 count, u32 memory_id, u32* out_base_image_id);
+
+/// Destroys the encoder images that \ref gsvCreateEncodeImagePool created.
+Result gsvDestroyEncodeImagePool(u32 base_image_id);
+
+/**
+ * @brief Gets the CPU descriptor of an encoder input image.
+ * @param[in] image_id Image ID (base + index).
+ * @param[out] out Descriptor. Offsets are relative to the pool's CPU backing.
+ */
+Result gsvGetEncodeCpuImageDescriptor(u32 image_id, GsvCpuImageDescriptor* out);
 
 ///@}
 
