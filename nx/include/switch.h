@@ -91,6 +91,7 @@ extern "C" {
 #if defined(__SWITCH2__)
 #include "switch2/kernel/svc.h"
 #include "switch2/services/vi2.h"
+#include "switch2/services/vic.h"
 #include "switch2/services/gsv.h"
 #include "switch2/services/viddec.h"
 #include "switch2/video/decoder.h"
