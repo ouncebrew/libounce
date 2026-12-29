@@ -13,6 +13,12 @@ static Result _usbHsGetEvent(Service* srv, Event* out_event, bool autoclear, u32
 NX_GENERATE_SERVICE_GUARD(usbHs);
 
 Result _usbHsInitialize(void) {
+#if defined(__SWITCH2__)
+    // [Switch 2] Command 0 is OpenClientSession, not BindClientProcess. The service closes the session (0xf601) when it
+    // gets the process handle in the old form, and after the program ends the next application launch hangs the console.
+    return MAKERESULT(Module_Libnx, LibnxError_IncompatSysVer);
+#endif
+
     Result rc = 0;
 
     rc = smGetService(&g_usbHsSrv, "usb:hs");

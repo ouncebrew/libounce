@@ -111,6 +111,7 @@ typedef struct {
 } UsbHsClientEpSession;
 
 /// Initialize usb:hs.
+/// @note [Switch 2] Not available: returns LibnxError_IncompatSysVer. The service has a different interface there.
 Result usbHsInitialize(void);
 
 /// Exit usb:hs.
