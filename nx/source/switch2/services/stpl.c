@@ -605,6 +605,7 @@ static bool _stplReadLatestEntry(const u8 *ring, size_t state_size, void *out, b
     if (sequence0 & 1)
         return false;
     memcpy(out, entry + sizeof(StplRingEntryHeader), state_size);
+    atomic_thread_fence(memory_order_acquire);
     const u64 sequence1 = atomic_load_explicit(sequence, memory_order_acquire);
     return sequence0 == sequence1;
 }
