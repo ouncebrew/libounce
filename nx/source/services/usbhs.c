@@ -18,7 +18,7 @@ static Event g_usbHsInterfaceStateChangeEvent = {0};
 #include "../runtime/alloc.h"
 
 #define USBHS_NO_INTERFACE   0x725     ///< Client command 1: no interface is assigned to the client.
-#define USBHS_NO_CTRL_REPORT 0x57D25   ///< Interface command 3: no report yet, the event will be signaled again.
+#define USBHS_NO_CTRL_REPORT 0x57D25   ///< Command 3: no report yet, the event will be signaled again. Command 2: an earlier transfer has no report yet, or its report was not read.
 
 #define USBHS_PAGE_SIZE      0x1000
 #define USBHS_MAX_XFER_SIZE  0x40000   ///< Larger transfers were not tested.
@@ -359,13 +359,12 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
         if (R_FAILED(rc)) return rc;
     }
 
-    // A transfer that was given up can end later. Take its report first: the service refuses a new transfer until then.
+    // A transfer that was given up can end later, and the service refuses a new one while its report is unread.
+    // The report is taken if it is there. If not, the new transfer is tried all the same: one may never come.
     // event0 holds no event on Switch 2: its autoclear member marks such a transfer of this session.
     if (s->event0.autoclear) {
         eventClear(&s->eventCtrlXfer);
-        rc = _usbHsIfGetCtrlXferReport(s, &report);
-        if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT) return KERNELRESULT(TimedOut);
-        s->event0.autoclear = false;
+        if (R_SUCCEEDED(_usbHsIfGetCtrlXferReport(s, &report))) s->event0.autoclear = false;
     }
 
     // The service only accepts a whole page, also when there is no data.
@@ -381,8 +380,11 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
     rc = _usbHsIfCtrlXferAsync(s, bmRequestType, bRequest, wValue, wIndex, wLength, page);
     if (R_FAILED(rc)) {
         _usbHsFreeSharedMemory(page, USBHS_PAGE_SIZE);
-        return rc;
+        if (R_VALUE(rc) != USBHS_NO_CTRL_REPORT) return rc;
+        s->event0.autoclear = true; // An earlier transfer still holds the interface: the next call takes its report.
+        return KERNELRESULT(TimedOut);
     }
+    s->event0.autoclear = false; // The service took this transfer, so it holds no older one.
 
     memset(&report, 0, sizeof(report));
     u64 start = armGetSystemTick();
