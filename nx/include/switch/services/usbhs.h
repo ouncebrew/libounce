@@ -3,6 +3,12 @@
  * @brief USB (usb:hs) devices service IPC wrapper.
  * @author yellows8
  * @copyright libnx Authors
+ * @note [Switch 2] The service has another interface, which these functions use as far as they can:
+ * - A process has one filter: the one passed to \ref usbHsCreateInterfaceAvailableEvent. The service assigns matching interfaces to the process one at a time. \ref usbHsQueryAvailableInterfaces returns that one, and the next one is assigned after \ref usbHsAcquireUsbIf.
+ * - The next interface can become available during \ref usbHsAcquireUsbIf. Clear the event before \ref usbHsQueryAvailableInterfaces, then query and acquire until the query returns no interface. An interface that is not acquired is returned again and blocks the ones after it, so the filter must select only interfaces that will be acquired.
+ * - The removal of a device is not reported. Its transfers are expected to fail (not tested on a console). \ref usbHsEpClose from another thread ends a \ref usbHsEpPostBuffer that still waits.
+ * - An endpoint runs one transfer at a time, through memory that \ref usbHsIfOpenUsbEp allocates (about 0x50000 bytes).
+ * - Functions that the interface has no command for return LibnxError_IncompatSysVer.
  */
 #pragma once
 #include "../types.h"
@@ -122,10 +128,12 @@ Service* usbHsGetServiceSession(void);
 /// Returns the Event loaded during init with autoclear=false.
 /// Signaled when a device was removed.
 /// When signaled, the user should use \ref usbHsQueryAcquiredInterfaces and cleanup state for all interfaces which are not listed in the output interfaces (none of the IDs match \ref usbHsIfGetID output).
+/// @note [Switch 2] The service has no such event: this is the event of \ref usbHsCreateInterfaceAvailableEvent, and can be waited on only while that one exists. A signal means that an interface is available, and clearing this event clears that one too: list that one first in a wait. A removal does not signal it: cleanup the state of an interface when its transfers fail.
 Event* usbHsGetInterfaceStateChangeEvent(void);
 
 /**
  * @brief Returns an array of all \ref UsbHsInterface. Internally this loads the same interfaces as \ref usbHsQueryAvailableInterfaces, followed by \ref usbHsQueryAcquiredInterfaces. However, ID in \ref UsbHsInterface is set to -1, hence the output from this should not be used with \ref usbHsAcquireUsbIf.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] filter \ref UsbHsInterfaceFilter.
  * @param[out] interfaces Array of output interfaces.
  * @param[in] interfaces_maxsize Max byte-size of the interfaces buffer.
@@ -135,6 +143,7 @@ Result usbHsQueryAllInterfaces(const UsbHsInterfaceFilter* filter, UsbHsInterfac
 
 /**
  * @brief Returns an array of \ref UsbHsInterface which are available.
+ * @note [Switch 2] Returns at most one interface, and needs \ref usbHsCreateInterfaceAvailableEvent. \p filter is not used: the filter passed there applies. Only ID, interface_desc, the endpoint descriptors and device_desc are set in \ref UsbHsInterface.
  * @param[in] filter \ref UsbHsInterfaceFilter.
  * @param[out] interfaces Array of output interfaces.
  * @param[in] interfaces_maxsize Max byte-size of the interfaces buffer.
@@ -144,6 +153,7 @@ Result usbHsQueryAvailableInterfaces(const UsbHsInterfaceFilter* filter, UsbHsIn
 
 /**
  * @brief Returns an array of \ref UsbHsInterface which were previously acquired.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[out] interfaces Array of output interfaces.
  * @param[in] interfaces_maxsize Max byte-size of the interfaces buffer.
  * @param[out] total_entries Total number of output interfaces.
@@ -152,6 +162,7 @@ Result usbHsQueryAcquiredInterfaces(UsbHsInterface* interfaces, size_t interface
 
 /**
  * @brief Creates an event which is signaled when an interface is available which passes the filtering checks.
+ * @note [Switch 2] Only one event can exist at a time, whatever its index: LibnxError_AlreadyInitialized otherwise. \p filter must have at least one flag set.
  * @param[out] out_event Event object.
  * @param[in] autoclear Event autoclear.
  * @param[in] index Event index, must be 0..2.
@@ -161,6 +172,7 @@ Result usbHsCreateInterfaceAvailableEvent(Event* out_event, bool autoclear, u8 i
 
 /**
  * @brief Destroys an event setup by \ref usbHsCreateInterfaceAvailableEvent. This *must* be used at some point during cleanup.
+ * @note [Switch 2] Use this after all interfaces are closed: it also ends the assignment of interfaces to this process.
  * @param[in] event Event object to close.
  * @param[in] index Event index, must be 0..2.
  */
@@ -168,6 +180,7 @@ Result usbHsDestroyInterfaceAvailableEvent(Event* event, u8 index);
 
 /**
  * @brief Acquires/opens the specified interface. This returns an error if the interface was already acquired by another process.
+ * @note [Switch 2] event0 is not set, and eventCtrlXfer is set by the first \ref usbHsIfCtrlXfer.
  * @param[in] s The service object.
  * @param[in] interface Interface to use.
  */
@@ -190,6 +203,7 @@ static inline s32 usbHsIfGetID(UsbHsClientIfSession* s) {
 
 /**
  * @brief Selects an interface.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] s The service object.
  * @param[out] inf The output interface info. If NULL, the output is stored within s instead.
  * @param[in] id ID
@@ -198,6 +212,7 @@ Result usbHsIfSetInterface(UsbHsClientIfSession* s, UsbHsInterfaceInfo* inf, u8 
 
 /**
  * @brief Gets an interface.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] s The service object.
  * @param[out] inf The output interface info. If NULL, the output is stored within s instead.
  */
@@ -205,6 +220,7 @@ Result usbHsIfGetInterface(UsbHsClientIfSession* s, UsbHsInterfaceInfo* inf);
 
 /**
  * @brief Gets an alternate interface.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] s The service object.
  * @param[out] inf The output interface info. If NULL, the output is stored within s instead.
  * @param[in] id ID
@@ -212,13 +228,16 @@ Result usbHsIfGetInterface(UsbHsClientIfSession* s, UsbHsInterfaceInfo* inf);
 Result usbHsIfGetAlternateInterface(UsbHsClientIfSession* s, UsbHsInterfaceInfo* inf, u8 id);
 
 /// On [1.0.0] this is stubbed, just returns 0 with out=0.
+/// @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
 Result usbHsIfGetCurrentFrame(UsbHsClientIfSession* s, u32* out);
 
 /// Uses a control transfer, this will block until the transfer finishes. The buffer address and size should be aligned to 0x1000-bytes, where wLength is the original size.
+/// @note [Switch 2] wLength must be <=0x1000. The buffer needs no alignment. A transfer that has no result after 5 s is cancelled. If it gets no report within 2 s more, it returns a timeout. The next call takes the late report if it is there, and is sent either way; it returns a timeout at once if the service refuses it. If the timeouts go on, close the interface. After a cancel, bulk transfers of the interface may not move until another control transfer completes, so GET_STATUS of the device is sent after it. That state can survive \ref usbHsIfClose and a new acquire: if an earlier cancel may have no completed control transfer after it, complete one (GET_STATUS of the device) before the first bulk transfer. If GET_STATUS gets no result within 2 s, bulk transfers may still not move (\ref usbHsEpPostBuffer has no time limit), and later control transfers time out at once until it ends. One call can block for about 9 s. Do not run control transfers of one interface in parallel. GET_DESCRIPTOR for the device and configuration descriptors returned 0x1125 in tests.
 Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u16 wValue, u16 wIndex, u16 wLength, void* buffer, u32* transferredSize);
 
 /**
  * @brief Opens an endpoint. maxUrbCount*maxXferSize must be non-zero.
+ * @note [Switch 2] maxUrbCount and maxXferSize are not used: the endpoint runs one transfer of at most 0x40000 bytes at a time.
  * @param[in] s The interface object.
  * @param[out] ep The endpoint object.
  * @param[in] maxUrbCount maxUrbCount, must be <0x11.
@@ -228,11 +247,13 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
 Result usbHsIfOpenUsbEp(UsbHsClientIfSession* s, UsbHsClientEpSession* ep, u16 maxUrbCount, u32 maxXferSize, struct usb_endpoint_descriptor *desc);
 
 /// Resets the device: has the same affect as unplugging the device and plugging it back in.
+/// @note [Switch 2] Close all endpoints of the interface first. The device returns as an available interface with another ID.
 Result usbHsIfResetDevice(UsbHsClientIfSession* s);
 
 /// UsbHsClientEpSession
 
 /// Closes the specified endpoint session.
+/// @note [Switch 2] This cancels a running transfer. If another thread waits in \ref usbHsEpPostBuffer, that call returns an error.
 void usbHsEpClose(UsbHsClientEpSession* s);
 
 /// Gets the Xfer Event which is signaled when PostBufferAsync finishes. This is only valid for [2.0.0+]. If using \ref eventWait with this, then \ref eventClear should be used if the event was signaled (since the autoclear is false).
@@ -251,6 +272,7 @@ NX_CONSTEXPR u32 usbHsEpGetReportRingSize(UsbHsClientEpSession* s) {
 /**
  * @brief Starts an async data transfer with the specified endpoint. The Event from \ref usbHsEpGetXferEvent can be used to determine when the transfer finished. If you don't need async, \ref usbHsEpPostBuffer can be used instead.
  * @note Only available on [2.0.0+].
+ * @note [Switch 2] size must be 1..0x40000 bytes, and the previous transfer must have been read with \ref usbHsEpGetXferReport: LibnxError_BadInput otherwise. After a timeout, wait for the report again or close the endpoint. The buffer needs no alignment.
  * @param[in] s The endpoint object.
  * @param buffer Data buffer. The buffer address and size should be aligned to 0x1000-bytes.
  * @param[in] size The actual data size.
@@ -262,6 +284,7 @@ Result usbHsEpPostBufferAsync(UsbHsClientEpSession* s, void* buffer, u32 size, u
 /**
  * @brief Gets an array of \ref UsbHsXferReport for the specified endpoint. This should be used after waiting on the Event from \ref usbHsEpGetXferEvent.
  * @note Only available on [2.0.0+].
+ * @note [Switch 2] This also copies received data to the buffer that was passed to \ref usbHsEpPostBufferAsync. Until then the buffer is unchanged.
  * @param[in] s The endpoint object.
  * @param[out] reports Output array of \ref UsbHsXferReport.
  * @param[in] max_reports Size of the reports array in entries.
@@ -271,6 +294,7 @@ Result usbHsEpGetXferReport(UsbHsClientEpSession* s, UsbHsXferReport* reports, u
 
 /**
  * @brief Uses a data transfer with the specified endpoint, this will block until the transfer finishes. This wraps \ref usbHsEpPostBufferAsync and \ref usbHsEpGetXferReport, and also handles the Event (on pre-2.0.0 this handles using the relevant cmds instead). If async is needed, use \ref usbHsEpPostBufferAsync instead.
+ * @note [Switch 2] size must not be 0. A transfer of more than 0x40000 bytes runs in parts, and ends early if the device sends less.
  * @param[in] s The endpoint object.
  * @param buffer Data buffer. The buffer address and size should be aligned to 0x1000-bytes.
  * @param[in] size The actual data size.
@@ -281,6 +305,7 @@ Result usbHsEpPostBuffer(UsbHsClientEpSession* s, void* buffer, u32 size, u32* t
 /**
  * @brief This uses the same functionality internally as \ref usbHsEpPostBufferAsync except the urbs array and unk1/unk2 are specified by the user instead.
  * @note Only available on [2.0.0+].
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] s The endpoint object.
  * @param buffer Data buffer. The buffer address and size should be aligned to 0x1000-bytes.
  * @param[in] urbs Input array of u32s for the size of each urb.
@@ -297,6 +322,7 @@ Result usbHsEpBatchBufferAsync(UsbHsClientEpSession* s, void* buffer, u32* urbs,
  * @note Only available on [4.0.0+].
  * @note A buffer from usbHsEpCreateSmmuSpace can't be reused by another endpoint with the aforementioned funcs.
  * @note This can only be used once per UsbHsClientEpSession object.
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param[in] s The endpoint object.
  * @param buffer Buffer address, this must be aligned to 0x1000-bytes.
  * @param[in] size Buffer size, this must be aligned to 0x1000-bytes.
@@ -306,6 +332,7 @@ Result usbHsEpCreateSmmuSpace(UsbHsClientEpSession* s, void* buffer, u32 size);
 /**
  * @brief This creates TransferMemory which is used to read \ref UsbHsXferReport when \ref usbHsEpGetXferReport is used, instead of using the service cmd.
  * @note Only available on [4.0.0+].
+ * @note [Switch 2] Not available: returns LibnxError_IncompatSysVer.
  * @param buffer Buffer, must be 0x1000-byte aligned.
  * @param[in] size Buffer size, \ref usbHsEpGetReportRingSize can be used to calculate this.
  */
