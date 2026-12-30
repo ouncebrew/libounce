@@ -346,7 +346,8 @@ static void _usbHsFreeSharedMemory(void* memory, size_t size) {
     __libnx_free(memory);
 }
 
-Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u16 wValue, u16 wIndex, u16 wLength, void* buffer, u32* transferredSize) {
+// cancelled: set when command 10 was sent. NULL: a transfer without a result after limit is left running.
+static Result _usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u16 wValue, u16 wIndex, u16 wLength, void* buffer, u32* transferredSize, u64 limit, bool* cancelled) {
     Result rc=0;
     bool dir = (bmRequestType & USB_ENDPOINT_IN) != 0;
     UsbHsNativeReport report;
@@ -388,7 +389,7 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
 
     memset(&report, 0, sizeof(report));
     u64 start = armGetSystemTick();
-    bool cancelled = false;
+    bool given_up = false; // command 10 was sent
     do {
         // On failure the transfer can still use the page, so the page is not freed.
         // The wait is short: the report is also asked for without a signal.
@@ -401,18 +402,22 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
 
         // A device that does not answer must not stop the caller for ever.
         const u64 waited = armTicksToNs(armGetSystemTick() - start);
-        if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT && !cancelled && waited >= USBHS_CTRL_TIMEOUT_NS) {
+        if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT && !given_up && waited >= limit) {
+            if (!cancelled) {
+                rc = KERNELRESULT(TimedOut);
+                goto left;
+            }
             serviceAssumeDomain(&s->s);
             serviceDispatch(&s->s, 10);
-            cancelled = true;
+            given_up = *cancelled = true;
             start = armGetSystemTick(); // The cancelled transfer gets its own time to report.
-        } else if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT && cancelled && waited >= USBHS_CANCEL_TIMEOUT_NS) {
+        } else if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT && given_up && waited >= USBHS_CANCEL_TIMEOUT_NS) {
             rc = KERNELRESULT(TimedOut);
             goto left;
         }
     } while (R_VALUE(rc) == USBHS_NO_CTRL_REPORT);
     if (R_FAILED(rc)) goto left;
-    if (cancelled) report.res = KERNELRESULT(TimedOut);
+    if (given_up) report.res = KERNELRESULT(TimedOut);
 
     u32 size = report.transferred_size < wLength ? report.transferred_size : wLength;
     if (dir && size) {
@@ -426,6 +431,19 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
 
 left: // The page is not freed here, see above.
     s->event0.autoclear = true;
+    return rc;
+}
+
+Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u16 wValue, u16 wIndex, u16 wLength, void* buffer, u32* transferredSize) {
+    bool cancelled = false;
+    const Result rc = _usbHsIfCtrlXfer(s, bmRequestType, bRequest, wValue, wIndex, wLength, buffer, transferredSize, USBHS_CTRL_TIMEOUT_NS, &cancelled);
+    // After command 10, bulk transfers of the interface may not move until another control transfer completes.
+    // GET_STATUS of the device does it. It is not cancelled itself: that would make the same state again.
+    if (cancelled) {
+        u16 status;
+        u32 size;
+        _usbHsIfCtrlXfer(s, USB_ENDPOINT_IN, USB_REQUEST_GET_STATUS, 0, 0, sizeof(status), &status, &size, USBHS_CANCEL_TIMEOUT_NS, NULL);
+    }
     return rc;
 }
 
