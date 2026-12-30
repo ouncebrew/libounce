@@ -359,7 +359,7 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
         if (R_FAILED(rc)) return rc;
     }
 
-    // A transfer that was given up can end later. Take its report first, so it is not taken for the new one.
+    // A transfer that was given up can end later. Take its report first: the service refuses a new transfer until then.
     // event0 holds no event on Switch 2: its autoclear member marks such a transfer of this session.
     if (s->event0.autoclear) {
         eventClear(&s->eventCtrlXfer);
