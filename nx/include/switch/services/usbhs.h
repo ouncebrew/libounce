@@ -232,7 +232,7 @@ Result usbHsIfGetAlternateInterface(UsbHsClientIfSession* s, UsbHsInterfaceInfo*
 Result usbHsIfGetCurrentFrame(UsbHsClientIfSession* s, u32* out);
 
 /// Uses a control transfer, this will block until the transfer finishes. The buffer address and size should be aligned to 0x1000-bytes, where wLength is the original size.
-/// @note [Switch 2] wLength must be <=0x1000. The buffer needs no alignment. A transfer that has no result after 5 s is cancelled. If it gets no report at all, control transfers of this interface time out until that report comes or the interface is closed. Only the last interface with such a transfer is remembered: close the others. GET_DESCRIPTOR for the device and configuration descriptors returned 0x1125 in tests.
+/// @note [Switch 2] wLength must be <=0x1000. The buffer needs no alignment. A transfer that has no result after 5 s is cancelled. If it gets no report at all, control transfers of this interface time out until that report comes or the interface is closed. GET_DESCRIPTOR for the device and configuration descriptors returned 0x1125 in tests.
 Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u16 wValue, u16 wIndex, u16 wLength, void* buffer, u32* transferredSize);
 
 /**

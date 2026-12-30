@@ -78,7 +78,6 @@ typedef struct UsbHsEpMemory {
 } UsbHsEpMemory;
 
 static Service g_usbHsClient;
-static u32 g_usbHsCtrlLeft;            ///< Object id of the interface whose control transfer was given up last, or 0.
 static Mutex g_usbHsEpMutex;           ///< Protects the list, and the transfer state of the endpoints in it.
 static UsbHsEpMemory* g_usbHsEpList;   ///< The open endpoints.
 
@@ -106,7 +105,6 @@ void _usbHsCleanup(void) {
     mutexUnlock(&g_usbHsEpMutex);
 
     serviceClose(&g_usbHsClient);
-    g_usbHsCtrlLeft = 0;
     // A copy of the caller's available event, see usbHsCreateInterfaceAvailableEvent: not ours to close.
     memset(&g_usbHsInterfaceStateChangeEvent, 0, sizeof(g_usbHsInterfaceStateChangeEvent));
     serviceClose(&g_usbHsSrv);
@@ -277,7 +275,6 @@ Result usbHsAcquireUsbIf(UsbHsClientIfSession* s, UsbHsInterface *interface) {
 }
 
 void usbHsIfClose(UsbHsClientIfSession* s) {
-    if (g_usbHsCtrlLeft == serviceGetObjectId(&s->s)) g_usbHsCtrlLeft = 0; // The id can be given out again.
     serviceAssumeDomain(&s->s);
     serviceClose(&s->s);
     eventClose(&s->eventCtrlXfer);
@@ -363,11 +360,12 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
     }
 
     // A transfer that was given up can end later. Take its report first, so it is not taken for the new one.
-    if (g_usbHsCtrlLeft == serviceGetObjectId(&s->s)) {
+    // event0 holds no event on Switch 2: its autoclear member marks such a transfer of this session.
+    if (s->event0.autoclear) {
         eventClear(&s->eventCtrlXfer);
         rc = _usbHsIfGetCtrlXferReport(s, &report);
         if (R_VALUE(rc) == USBHS_NO_CTRL_REPORT) return KERNELRESULT(TimedOut);
-        g_usbHsCtrlLeft = 0;
+        s->event0.autoclear = false;
     }
 
     // The service only accepts a whole page, also when there is no data.
@@ -425,7 +423,7 @@ Result usbHsIfCtrlXfer(UsbHsClientIfSession* s, u8 bmRequestType, u8 bRequest, u
     return report.res;
 
 left: // The page is not freed here, see above.
-    g_usbHsCtrlLeft = serviceGetObjectId(&s->s);
+    s->event0.autoclear = true;
     return rc;
 }
 
